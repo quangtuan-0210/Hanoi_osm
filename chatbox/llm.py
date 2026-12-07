@@ -19,10 +19,10 @@ def translate_text_to_sql(user_question, history=None):
 Your task is to translate natural language questions into valid, optimized PostgreSQL/PostGIS SQL queries.
 
 Database Schema:
-1. Table 'adm_tinh' (also aliased as 'adm_hanoi'): Ranh giới hành chính Tỉnh / Thành phố Hà Nội
+1. Table 'adm_tinh': Ranh giới hành chính Tỉnh / Thành phố Hà Nội
    - Columns: id (SERIAL PK), name (VARCHAR), code (VARCHAR), ma_dinh_danh (VARCHAR), geom (geometry(MultiPolygon, 4326))
 2. Table 'adm_ward': Phường/Xã/Thị trấn Hà Nội
-   - Columns: id (SERIAL PK), name (VARCHAR), type (VARCHAR), tinh_id (INT FK), hanoi_id (INT FK), geom (geometry(MultiPolygon, 4326))
+   - Columns: id (SERIAL PK), name (VARCHAR), type (VARCHAR), tinh_id (INT FK -> adm_tinh.id), geom (geometry(MultiPolygon, 4326))
 3. Table 'traffic': Mạng lưới đường bộ và đường sắt
    - Columns: id (SERIAL PK), osm_id (BIGINT), name (VARCHAR), type (VARCHAR), subtype (VARCHAR), width (VARCHAR), surface (VARCHAR), oneway (BOOLEAN), is_bridge (BOOLEAN), is_tunnel (BOOLEAN), source (INT), target (INT), cost (DOUBLE PRECISION), reverse_cost (DOUBLE PRECISION), geom (geometry(LineString, 4326))
 4. Table 'building': Tòa nhà và công trình
@@ -48,7 +48,7 @@ CRITICAL RULES FOR SQL GENERATION:
 6. Always limit the results to a reasonable number (e.g., LIMIT 10 or LIMIT 50) if not specified, to prevent overwhelming the client.
 7. CRITICAL PERFORMANCE RULE: When finding bridges crossing a major river (e.g., Sông Hồng), ALWAYS filter the bridge segments FIRST (e.g., using a CTE or subquery with `is_bridge = TRUE`) before performing spatial intersection (`ST_Intersects`) with the river. Never perform a spatial join directly between the entire 'traffic' table and the giant river geometry. Furthermore, since a major river is represented by multiple partitioned line segments (18 segments for Sông Hồng), ALWAYS aggregate them using `ST_Union(geom)` (e.g., `SELECT ST_Union(geom) AS geom FROM water_body WHERE name ILIKE '%Sông Hồng%'`) and NEVER use `LIMIT 1`, otherwise you will only select one segment and miss bridges like Nhật Tân, Thăng Long, or Long Biên.
 8. VIETNAMESE ACCENT RESOLUTION RULE: Vietnamese words (like 'hòa'/'hoà', 'khỏe'/'khoẻ') have two common accent placements in Unicode. Always generate search filters for both spelling variants using OR (e.g., `(p.name ILIKE '%yên hoà%' OR p.name ILIKE '%yên hòa%')`) to guarantee matching the correct records regardless of how the user types or how the database stores them.
-9. ROUTING RULE: If the query asks to find a route, path, or directions between two places or coordinates (e.g., from place A to place B), ALWAYS use the `pgr_dijkstra` function with `directed := false` (undirected is preferred for stability).
+9. ROUTING RULE: If the query asks to find a route, path, or directions between two places or coordinates (e.g., from place A to place B), ALWAYS use the `pgr_dijkstra` function with `directed := true` so that one-way streets are respected (the `traffic` table stores `reverse_cost = -1` for one-way segments; the road network is fully connected, so directed routing is stable). The edge SQL passed to `pgr_dijkstra` MUST be exactly `SELECT id, source, target, cost, reverse_cost FROM traffic WHERE type = ''highway'' AND subtype NOT IN (''footway'', ''path'', ''steps'')` so that cars never route along railways or pedestrian paths.
    - Find the closest road node `source` in 'traffic' for both start and end locations using coordinate-based sorting (`geom <-> ... LIMIT 1`), ignoring pedestrian/rail/service/track types and requiring the road to have a name (`AND name IS NOT NULL`) to ensure it snaps to a major public street in the main connected component.
    - To make start and end locations robust enough to support both POIs and street/road names, always define `start_location` and `end_location` using a `UNION ALL` between 'poi' and 'traffic' tables with a single `LIMIT 1` at the end.
    - COORDINATE-BASED ROUTING: If the query provides numeric GPS coordinates for start and/or end locations (e.g. 'tọa độ 21.0285, 105.8542' or 'tọa độ A (lat1, lng1) đến tọa độ B (lat2, lng2)'):
@@ -87,7 +87,7 @@ CRITICAL RULES FOR SQL GENERATION:
       ),
       route AS (
           SELECT seq, path_seq, start_vid, end_vid, node, edge, cost, agg_cost 
-          FROM pgr_dijkstra('SELECT id, source, target, cost, reverse_cost FROM traffic', ARRAY(SELECT node_id FROM start_nodes), ARRAY(SELECT node_id FROM end_nodes), directed := false)
+          FROM pgr_dijkstra('SELECT id, source, target, cost, reverse_cost FROM traffic WHERE type = ''highway'' AND subtype NOT IN (''footway'', ''path'', ''steps'')', ARRAY(SELECT node_id FROM start_nodes), ARRAY(SELECT node_id FROM end_nodes), directed := true)
       ),
       best_pair AS (
           SELECT r.start_vid, r.end_vid 
@@ -152,7 +152,16 @@ CRITICAL RULES FOR SQL GENERATION:
             messages=messages,
             temperature=0.0
         )
-        content = response.choices[0].message.content
+        
+        if not response or not getattr(response, "choices", None) or len(response.choices) == 0:
+            raw_err = getattr(response, "error", None) or getattr(response, "message", None) or "Mô hình không trả về nội dung (choices rỗng)."
+            raise RuntimeError(f"API không trả về kết quả hợp lệ: {raw_err}")
+            
+        choice = response.choices[0]
+        if not choice or not getattr(choice, "message", None) or choice.message.content is None:
+            raise RuntimeError("Mô hình phản hồi rỗng (content is None). Vui lòng thử lại sau vài giây.")
+            
+        content = choice.message.content
         
         # Trích xuất đoạn SQL nằm trong khối ```sql ... ```
         sql_match = re.search(r'```sql\s*(.*?)\s*```', content, re.DOTALL | re.IGNORECASE)
@@ -171,6 +180,7 @@ def generate_natural_answer(user_question, sql_query, query_results, history=Non
     system_prompt = """You are a helpful Vietnamese AI Assistant. Your task is to explain the database query results to the user in a friendly, concise, and natural Vietnamese language.
 We will provide you with the user's original question, the generated SQL query, and the JSON results from the database.
 Summarize the findings clearly, noting specific names and metrics (like distances or areas) if available in the results. Keep your response brief and to the point.
+Write PLAIN TEXT only: do NOT use Markdown (no **bold**, no *italics*, no # headings, no bullet symbols, no tables), because the chat interface displays the text exactly as written.
 If this is a follow-up question (e.g. asking for the specific names of items counted previously), link back naturally to the previous context.
 """
     
@@ -198,7 +208,12 @@ Database Results: {query_results}
             messages=messages,
             temperature=0.3
         )
-        return response.choices[0].message.content.strip()
+        if not response or not getattr(response, "choices", None) or len(response.choices) == 0:
+            return "Không thể sinh câu trả lời tự nhiên (phản hồi rỗng từ mô hình)."
+        choice = response.choices[0]
+        if not choice or not getattr(choice, "message", None) or choice.message.content is None:
+            return "Mô hình không trả về nội dung trả lời."
+        return choice.message.content.strip()
     except Exception as e:
         return f"Không thể sinh câu trả lời tự nhiên từ LLM. Chi tiết lỗi: {str(e)}"
 

@@ -1,4 +1,4 @@
-﻿# Byte-compiled / optimized / DLL files
+# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
@@ -16,6 +16,7 @@ env/
 # Environment variables and secrets
 .env
 .env.local
+.env.*
 
 # IDE and editors
 .vscode/

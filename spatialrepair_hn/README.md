@@ -14,6 +14,7 @@ Bản SpatialRepair cho CSDL `hanoi_osm` (PostgreSQL + PostGIS + pgRouting). Cù
 | `engine.py` | Vòng sửa: tìm kiếm chùm (rộng 4, tối đa 4 vòng), kiểm chứng trên PostgreSQL, từ chối nếu không đạt |
 | `mutate.py` | Gài lỗi vào SQL chuẩn để tạo kho SQL lỗi có nhãn |
 | `experiments.py` | Chạy thực nghiệm |
+| `api.py` | Dịch vụ REST (FastAPI): `/hints`, `/repair`, `/health`; chatbox gọi qua HTTP |
 
 ## Một KG, hai cách dùng
 
@@ -72,7 +73,29 @@ python -m spatialrepair_hn.experiments run     "<dsn>" benchmark_prep/output/pre
 Kết quả ghi vào `benchmark_prep/output/` (`mutants_v01.jsonl`, `repair_mut_v01.md`, `repair_<model>.md`); các file này không kèm trong repo.
 `kg_hanoi.json` có sẵn trong repo nên `grounding` và bộ sửa chạy được mà không cần dựng lại KG; chỉ bước chạy thử và chấm cần CSDL.
 
+## Chạy thành dịch vụ (API)
+
+```
+python -m uvicorn spatialrepair_hn.api:app --host 0.0.0.0 --port 8001
+```
+
+Tài liệu tự sinh ở `http://localhost:8001/docs`. CSDL để chạy thử bản sửa đọc từ `.env` ở thư mục gốc
+(`SR_DB_*`, không có thì `DB_*`), kết nối chỉ đọc.
+
+| Đường dẫn | Vào | Ra |
+|---|---|---|
+| `GET /health` | — | KG đã nạp, kết nối CSDL được không |
+| `POST /hints` | `{"question": "...", "context": ["câu trước", ...]}` | `{"hints": [...]}` |
+| `POST /repair` | `{"sql": "...", "question": "..."}` | `{"sql_out", "changed", "abstained", "reason", "found", "edits", "edits_vi", "latency_s"}` |
+
+Ví dụ: `ILIKE '%hai bà trưng%'` cho câu "Những phường/xã nào có Phố Hai Bà Trưng chạy qua?" khớp cả "Đường Hai Bà Trưng"
+ở xã khác (4 phường/xã); `/repair` trả về `t.name = 'Phố Hai Bà Trưng'` với `edits = ["K3"]` (2 phường).
+
 ## Lưu ý khi đọc kết quả
 
 Bộ gài lỗi và bộ phát hiện do cùng một người thiết kế theo cùng bảng lỗi, nên điểm trên kho SQL lỗi là **cận trên**
 (giống RQ3 bên FloodSQL). Thước đo thực tế là sửa SQL do LLM sinh ra trên 400 câu.
+
+Luật hàm của Bước 1 (`function_hints`) từng khớp từ khoá có phân biệt hoa/thường, nên câu bắt đầu bằng chữ hoa
+("Những … nào", "Trong phường …", "Đi từ …") không nhận gợi ý. Đã sửa trong `grounding.py` (khớp không phân biệt hoa/thường);
+105/400 câu benchmark nhận gợi ý khác. Số liệu "+KG" đã công bố được đo bằng bản cũ.

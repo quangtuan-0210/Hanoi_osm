@@ -405,14 +405,17 @@ def _ilike_names(t, kg, q=""):
                 any(isinstance(e, exp.Count) or (isinstance(e, exp.Alias) and isinstance(e.this, exp.Count)) for e in sel.expressions):
             continue   # đếm chính bảng đang lọc theo từ khoá (vd đếm ATM BIDV): ILIKE đúng mục đích
         core = pat.this.strip("%").strip()
-        exact = kg["_names_lower"][tb].get(core.lower())
-        if not exact:
+        if not core:
             continue
+        exact = kg["_names_lower"][tb].get(core.lower())
         hits = sum(1 for nm in kg["_names_lower"][tb] if core.lower() in nm)
         if hits > 1:
-            # nếu câu hỏi nêu một tên dài hơn có chứa core (vd "Chợ Xanh, Định Công") thì dùng tên đó
+            # nếu câu hỏi nêu một tên dài hơn có chứa core (vd "Chợ Xanh, Định Công", "Phố Hai Bà Trưng") thì dùng tên đó
             longer = [orig for low, orig in kg["_names_lower"][tb].items() if core.lower() in low and orig in (q or "")]
-            yield n, col, max(longer, key=len) if longer else exact, hits
+            if longer:
+                yield n, col, max(longer, key=len), hits
+            elif exact:
+                yield n, col, exact, hits
 
 
 KEYWORD_Q = re.compile(r"chứa|mang tên|có tên|tên có|ATM của|của ngân hàng")

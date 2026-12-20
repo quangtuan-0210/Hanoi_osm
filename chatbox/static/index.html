@@ -41,8 +41,8 @@
                 <div>
                     <h1 class="font-bold text-base leading-tight">Hanoi Spatial LLM</h1>
                     <span class="text-xs text-indigo-300 flex items-center">
-                        <span class="h-2 w-2 rounded-full bg-emerald-400 inline-block mr-1.5 animate-pulse"></span>
-                        Qwen3.5 & PostGIS
+                        <span id="status-dot" class="h-2 w-2 rounded-full bg-emerald-400 inline-block mr-1.5 animate-pulse"></span>
+                        <span id="status-text">PostGIS</span>
                     </span>
                 </div>
             </div>
@@ -101,6 +101,10 @@
                     <i class="fa-solid fa-paper-plane text-xs"></i>
                 </button>
             </form>
+            <label class="mt-2 inline-flex items-center text-[11px] text-slate-500 select-none cursor-pointer" title="Bước 1: thêm gợi ý từ đồ thị tri thức vào câu hỏi trước khi LLM viết SQL">
+                <input id="use-hints" type="checkbox" class="mr-1.5 accent-indigo-600" />
+                Gửi kèm gợi ý KG cho LLM (Bước 1)
+            </label>
         </div>
     </div>
 
@@ -160,6 +164,21 @@
     <!-- Leaflet.js JS -->
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <script>
+        // 0. THANH TIÊU ĐỀ: tên mô hình đang dùng và trạng thái SpatialRepair-HN API (kiểm tra lại mỗi 30 giây)
+        async function refreshStatus() {
+            try {
+                const d = await (await fetch('/api/info')).json();
+                const cb = document.getElementById('use-hints');
+                if (cb && !cb.dataset.init) { cb.checked = !!d.kg_hints_default; cb.dataset.init = '1'; }
+                const sr = {ok: 'SpatialRepair bật', down: 'SpatialRepair không chạy', off: 'SpatialRepair tắt'}[d.spatialrepair] || '';
+                document.getElementById('status-text').textContent = `${d.model} & PostGIS · ${sr}`;
+                document.getElementById('status-dot').className = 'h-2 w-2 rounded-full inline-block mr-1.5 animate-pulse ' +
+                    (d.spatialrepair === 'ok' ? 'bg-emerald-400' : d.spatialrepair === 'down' ? 'bg-amber-400' : 'bg-slate-400');
+            } catch (e) { /* giữ nguyên nhãn cũ */ }
+        }
+        refreshStatus();
+        setInterval(refreshStatus, 30000);
+
         // 1. KHỞI TẠO BẢN ĐỒ LEAFLET
         const hanoiCenter = [21.0285, 105.8542];
         const map = L.map('map', {
@@ -229,6 +248,45 @@
         const userInput = document.getElementById('user-input');
         const loadingSpinner = document.getElementById('loading-spinner');
         let conversationHistory = []; // Lưu trữ ngữ cảnh hội thoại đa lượt (Multi-turn Context)
+        const messageStore = {};      // dữ liệu từng câu trả lời (câu hỏi, SQL, kết quả) để so sánh trước/sau SpatialRepair
+
+        function escapeHtml(t) {
+            return String(t ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+        }
+
+        // Các dòng khác nhau (bỏ cột hình học) để so sánh và hiển thị bảng
+        function distinctRows(columns, rows) {
+            const cols = (columns || []).filter(c => c !== 'geom_geojson');
+            const seen = new Map();
+            (rows || []).forEach(r => {
+                const k = JSON.stringify(cols.map(c => r[c]));
+                if (!seen.has(k)) seen.set(k, cols.map(c => r[c]));
+            });
+            return {cols, keys: [...seen.keys()], vals: [...seen.values()]};
+        }
+
+        // So sánh SQL theo từ: phần bị bỏ tô đỏ gạch ngang, phần thêm vào tô xanh
+        function sqlDiffHtml(a, b) {
+            const tok = s => (s || '').match(/\s+|[A-Za-z_0-9\u00C0-\u1EF9.]+|'[^']*'|./g) || [];
+            const A = tok(a), B = tok(b), n = A.length, m = B.length;
+            if (n * m > 400000) return {before: escapeHtml(a), after: escapeHtml(b)};
+            const norm = t => /^'/.test(t) ? t : t.toLowerCase();
+            const L = Array.from({length: n + 1}, () => new Uint16Array(m + 1));
+            for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+                L[i][j] = norm(A[i]) === norm(B[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+            let i = 0, j = 0, ha = '', hb = '';
+            const del = t => /^\s+$/.test(t) ? t : `<span class="bg-red-500/30 text-red-200 line-through">${escapeHtml(t)}</span>`;
+            // "AS" do bộ in lại SQL tự thêm (w -> AS w), không phải phần sửa lỗi: không tô màu
+            const add = t => (/^\s+$/.test(t) || /^as$/i.test(t)) ? escapeHtml(t) : `<span class="bg-emerald-500/30 text-emerald-200 font-bold">${escapeHtml(t)}</span>`;
+            while (i < n && j < m) {
+                if (norm(A[i]) === norm(B[j])) { ha += escapeHtml(A[i]); hb += escapeHtml(B[j]); i++; j++; }
+                else if (L[i + 1][j] >= L[i][j + 1]) { ha += del(A[i]); i++; }
+                else { hb += add(B[j]); j++; }
+            }
+            while (i < n) ha += del(A[i++]);
+            while (j < m) hb += add(B[j++]);
+            return {before: ha, after: hb};
+        }
 
         function appendUserMessage(text) {
             const msgHtml = `
@@ -242,16 +300,24 @@
             scrollToBottom();
         }
 
-        function appendBotMessage(answer, sql, columns, rows) {
+        function appendBotMessage(answer, sql, columns, rows, repair, ctx) {
             const messageId = 'msg-' + Date.now();
+            if (ctx) messageStore[messageId] = Object.assign({sql, columns, rows, answer}, ctx);
             
             let tableHtml = '';
             if (rows && rows.length > 0 && columns && columns.length > 0) {
                 // Lọc bỏ cột hình học geom_geojson để bảng thuộc tính sạch đẹp, không bị rối mắt
                 const displayCols = columns.filter(col => col !== 'geom_geojson');
                 
+                // Bỏ dòng trùng trong BẢNG (vd mỗi đoạn đường một dòng cùng tên phường); bản đồ vẫn vẽ đủ mọi bản ghi
+                const seenKeys = new Set();
+                const uniqueRows = rows.filter(row => {
+                    const k = JSON.stringify(displayCols.map(col => row[col]));
+                    if (seenKeys.has(k)) return false;
+                    seenKeys.add(k); return true;
+                });
                 let tableRows = '';
-                const displayRows = rows.slice(0, 5);
+                const displayRows = uniqueRows.slice(0, 5);
                 displayRows.forEach(row => {
                     tableRows += `<tr class="border-b border-slate-100 hover:bg-slate-50">`;
                     displayCols.forEach(col => {
@@ -277,7 +343,7 @@
                                 </tbody>
                             </table>
                         </div>
-                        ${rows.length > 5 ? `<div class="bg-slate-50 px-3 py-1 text-[10px] text-slate-500 border-t border-slate-200 text-center font-medium">Hiển thị 5 / ${rows.length} kết quả (tất cả đã được vẽ trên bản đồ)</div>` : ''}
+                        ${(uniqueRows.length > 5 || uniqueRows.length < rows.length) ? `<div class="bg-slate-50 px-3 py-1 text-[10px] text-slate-500 border-t border-slate-200 text-center font-medium">Hiển thị ${displayRows.length} / ${uniqueRows.length} kết quả khác nhau${uniqueRows.length < rows.length ? ` (gộp từ ${rows.length} bản ghi)` : ''}, tất cả đã được vẽ trên bản đồ</div>` : ''}
                     </div>
                 `;
             }
@@ -297,6 +363,21 @@
                 `;
             }
 
+            // Gợi ý KG đã gửi kèm (nếu bật) + nút kiểm tra bằng SpatialRepair
+            let repairHtml = '';
+            const hints = (repair && repair.hints) || [];
+            if (hints.length) {
+                repairHtml += `<div class="mt-2.5 text-[11px] text-indigo-700">
+                    <button onclick="toggleSql('${messageId}-hints')" class="font-bold hover:text-indigo-900 focus:outline-none"><i class="fa-solid fa-lightbulb text-[10px]"></i> Đã gửi kèm ${hints.length} gợi ý KG cho LLM</button>
+                    <ul id="sql-${messageId}-hints" class="hidden mt-1 ml-4 list-disc text-slate-600">${hints.map(h => `<li>${escapeHtml(h)}</li>`).join('')}</ul></div>`;
+            }
+            if (ctx && sql) {
+                repairHtml += `<div class="mt-2.5">
+                    <button id="btn-repair-${messageId}" onclick="runRepair('${messageId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-sm focus:outline-none">
+                        <i class="fa-solid fa-wrench text-[10px]"></i> Kiểm tra bằng SpatialRepair</button>
+                    <div id="repair-${messageId}"></div></div>`;
+            }
+
             const botHtml = `
                 <div class="flex items-start space-x-3">
                     <div class="bg-slate-100 text-slate-600 p-2 rounded-lg mt-1 shrink-0">
@@ -305,16 +386,19 @@
                     <div class="bg-slate-50 border border-slate-100 rounded-2xl px-4 py-3 text-sm text-slate-800 max-w-[85%] shadow-sm">
                         <p class="leading-relaxed whitespace-pre-wrap">${answer}</p>
                         ${tableHtml}
+                        ${repairHtml}
                         ${sqlHtml}
                     </div>
                 </div>
             `;
             chatHistory.insertAdjacentHTML('beforeend', botHtml);
             scrollToBottom();
+            return messageId;
         }
 
-        function appendBotError(errorText, sql) {
+        function appendBotError(errorText, sql, ctx) {
             const messageId = 'err-' + Date.now();
+            if (ctx && sql) messageStore[messageId] = Object.assign({sql, columns: [], rows: [], answer: '', error: errorText}, ctx);
             let sqlHtml = '';
             if (sql) {
                 sqlHtml = `
@@ -339,6 +423,10 @@
                         <p class="font-bold mb-1">Lỗi thực thi dữ liệu</p>
                         <p class="text-xs leading-relaxed text-red-700">${errorText}</p>
                         ${sqlHtml}
+                        ${(ctx && sql) ? `<div class="mt-2.5">
+                            <button id="btn-repair-${messageId}" onclick="runRepair('${messageId}')" class="bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-sm focus:outline-none">
+                                <i class="fa-solid fa-wrench text-[10px]"></i> Kiểm tra bằng SpatialRepair</button>
+                            <div id="repair-${messageId}" class="text-slate-800"></div></div>` : ''}
                     </div>
                 </div>
             `;
@@ -504,6 +592,105 @@
             }
         }
 
+        // 5b. KIỂM TRA BẰNG SPATIALREPAIR: gọi API, so sánh trước / sau khi sửa
+        async function runRepair(mid) {
+            const m = messageStore[mid];
+            const btn = document.getElementById('btn-repair-' + mid);
+            const box = document.getElementById('repair-' + mid);
+            if (!m || !btn) return;
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[10px]"></i> Đang kiểm tra...';
+            try {
+                const r = await (await fetch('/api/repair', {
+                    method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({question: m.question, sql: m.sql, history: m.history || []})
+                })).json();
+                btn.classList.add('hidden');
+                box.innerHTML = renderRepair(mid, m, r);
+                if (r.changed && r.after && r.after.success) {
+                    m.after = r.after;
+                    showVersion(mid, 'after');
+                    // các câu hỏi nối tiếp sẽ dựa trên SQL đã sửa
+                    const h = conversationHistory.find(x => x.mid === mid);
+                    if (h) { h.sql = r.sql_after; h.answer = r.after.answer || h.answer; }
+                }
+                scrollToBottom();
+            } catch (e) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-wrench text-[10px]"></i> Kiểm tra bằng SpatialRepair';
+                box.innerHTML = `<div class="mt-2 text-[11px] text-red-700">Lỗi khi gọi /api/repair: ${escapeHtml(e.message)}</div>`;
+            }
+        }
+
+        function renderRepair(mid, m, r) {
+            if (r.enabled === false) {
+                return `<div class="mt-2 bg-slate-100 border border-slate-200 rounded-lg px-3 py-2 text-[11px] text-slate-600">SpatialRepair đang tắt (USE_SPATIALREPAIR=0 trong .env).</div>`;
+            }
+            if (!r.api_ok) {
+                return `<div class="mt-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-800">
+                    <i class="fa-solid fa-triangle-exclamation text-[10px]"></i> Không gọi được SpatialRepair API. Hãy chạy <b>spatialrepair_hn\\run_api.bat</b> rồi bấm lại.</div>`;
+            }
+            if (!r.changed) {
+                const why = (r.found && r.found.length)
+                    ? `Phát hiện ${r.found.join(', ')} nhưng không có bản sửa nào qua được kiểm chứng (${escapeHtml(r.reason)}), nên giữ SQL của LLM.`
+                    : 'Không phát hiện lỗi nào trong 16 loại lỗi. Giữ nguyên SQL của LLM.';
+                return `<div class="mt-2 bg-slate-100 border border-slate-200 rounded-lg px-3 py-2 text-[11px] text-slate-600">
+                    <i class="fa-solid fa-circle-check text-[10px] text-slate-500"></i> ${why}</div>`;
+            }
+            const a = r.after || {};
+            const before = distinctRows(m.columns, m.rows), after = distinctRows(a.columns, a.rows);
+            const bset = new Set(before.keys), aset = new Set(after.keys);
+            const fmt = v => escapeHtml(v.filter(x => x !== null && x !== undefined && x !== '').join(' · '));
+            const list = (d, other, cls) => d.vals.slice(0, 12).map((v, i) => other.has(d.keys[i])
+                ? `<li class="text-slate-700">${fmt(v)}</li>` : `<li class="${cls}">${fmt(v)}</li>`).join('')
+                + (d.vals.length > 12 ? `<li class="text-slate-400">… còn ${d.vals.length - 12} dòng</li>` : '');
+            const beforeSide = m.error
+                ? `<div class="text-red-700">Lỗi khi chạy: ${escapeHtml(m.error).slice(0, 200)}</div>`
+                : `<div class="font-bold text-slate-700">${before.vals.length} kết quả</div><ul class="mt-1 space-y-0.5">${list(before, aset, 'text-red-600 line-through')}</ul>`;
+            const afterSide = a.success
+                ? `<div class="font-bold text-slate-700">${after.vals.length} kết quả</div><ul class="mt-1 space-y-0.5">${list(after, bset, 'text-emerald-700 font-bold')}</ul>`
+                : `<div class="text-red-700">Lỗi khi chạy: ${escapeHtml(a.error || '')}</div>`;
+            const d = sqlDiffHtml(r.sql_before, r.sql_after);
+            const sid = mid + '-diff';
+            const hasMap = (m.geojson && m.geojson.features && m.geojson.features.length) || (a.geojson && a.geojson.features && a.geojson.features.length);
+            return `
+                <div class="mt-2 border border-emerald-200 rounded-lg overflow-hidden text-[11px]">
+                    <div class="bg-emerald-50 px-3 py-2 text-emerald-800">
+                        <div class="font-bold"><i class="fa-solid fa-wrench text-[10px]"></i> SpatialRepair đã sửa SQL (${r.latency_s ?? '?'} giây, đã chạy thử)</div>
+                        <div class="mt-0.5">${r.edits_vi.map(escapeHtml).join('<br>')}</div>
+                    </div>
+                    <div class="grid grid-cols-2 divide-x divide-slate-200 bg-white">
+                        <div class="px-3 py-2"><div class="text-[10px] uppercase tracking-wider text-slate-400 font-bold mb-1">Trước sửa (SQL của LLM)</div>${beforeSide}</div>
+                        <div class="px-3 py-2"><div class="text-[10px] uppercase tracking-wider text-emerald-600 font-bold mb-1">Sau sửa (SpatialRepair)</div>${afterSide}</div>
+                    </div>
+                    ${a.answer ? `<div class="border-t border-slate-200 bg-white px-3 py-2"><div class="text-[10px] uppercase tracking-wider text-emerald-600 font-bold mb-1">Câu trả lời sau sửa</div><p class="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">${escapeHtml(a.answer)}</p></div>` : ''}
+                    <div class="border-t border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center gap-2">
+                        ${hasMap ? `<span class="text-slate-500 font-bold">Bản đồ:</span>
+                        <button id="ver-before-${mid}" onclick="showVersion('${mid}','before')" class="px-2 py-0.5 rounded border border-slate-300 bg-white text-slate-600 focus:outline-none">Trước sửa</button>
+                        <button id="ver-after-${mid}" onclick="showVersion('${mid}','after')" class="px-2 py-0.5 rounded border border-emerald-600 bg-emerald-600 text-white focus:outline-none">Sau sửa</button>` : ''}
+                        <button onclick="toggleSql('${sid}')" class="ml-auto text-indigo-600 hover:text-indigo-800 font-bold focus:outline-none"><i class="fa-solid fa-code text-[10px]"></i> So sánh SQL</button>
+                    </div>
+                    <div id="sql-${sid}" class="hidden border-t border-slate-200 grid grid-cols-1 gap-2 bg-slate-900 p-3 font-mono text-[11px] text-slate-200">
+                        <div><div class="text-slate-400 mb-1">Trước:</div><div class="whitespace-pre-wrap">${d.before}</div></div>
+                        <div><div class="text-slate-400 mb-1">Sau:</div><div class="whitespace-pre-wrap">${d.after}</div></div>
+                    </div>
+                </div>`;
+        }
+
+        // Chuyển bản đồ giữa kết quả trước sửa và sau sửa
+        function showVersion(mid, which) {
+            const m = messageStore[mid];
+            if (!m) return;
+            const gj = which === 'after' ? (m.after && m.after.geojson) : m.geojson;
+            if (gj && gj.features && gj.features.length) renderGeoJsonOnMap(gj); else geojsonLayerGroup.clearLayers();
+            const on = 'px-2 py-0.5 rounded border focus:outline-none ';
+            const b = document.getElementById('ver-before-' + mid), a = document.getElementById('ver-after-' + mid);
+            if (b && a) {
+                b.className = on + (which === 'before' ? 'border-slate-700 bg-slate-700 text-white' : 'border-slate-300 bg-white text-slate-600');
+                a.className = on + (which === 'after' ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white text-slate-600');
+            }
+        }
+
         // 6. GỬI CÂU HỎI LÊN BACKEND API (HỖ TRỢ NGỮ CẢNH ĐA LƯỢT)
         async function handleQuery(event) {
             event.preventDefault();
@@ -523,7 +710,8 @@
                     },
                     body: JSON.stringify({ 
                         question: question,
-                        history: conversationHistory
+                        history: conversationHistory,
+                        use_hints: document.getElementById('use-hints').checked
                     })
                 });
 
@@ -533,14 +721,16 @@
 
                 const data = await response.json();
                 
+                const ctx = {question: question, history: conversationHistory.slice(), geojson: data.geojson};
                 if (data.success) {
-                    appendBotMessage(data.answer, data.sql, data.columns, data.rows);
+                    const mid = appendBotMessage(data.answer, data.sql, data.columns, data.rows, data.repair, ctx);
                     
                     // Lưu lượt hội thoại này vào lịch sử ngữ cảnh
                     conversationHistory.push({
                         question: question,
                         sql: data.sql,
-                        answer: data.answer
+                        answer: data.answer,
+                        mid: mid
                     });
                     
                     // Giữ tối đa 6 lượt hội thoại gần nhất để tránh phình to bộ nhớ trình duyệt
@@ -552,7 +742,7 @@
                         renderGeoJsonOnMap(data.geojson);
                     }
                 } else {
-                    appendBotError(data.error || 'Lỗi không rõ nguồn gốc', data.sql);
+                    appendBotError(data.error || 'Lỗi không rõ nguồn gốc', data.sql, ctx);
                 }
             } catch (error) {
                 appendBotError(`Không thể kết nối đến backend API. Vui lòng đảm bảo ứng dụng Python đang chạy. Chi tiết: ${error.message}`, null);

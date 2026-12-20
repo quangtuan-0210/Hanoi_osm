@@ -4,9 +4,9 @@ Dự án gồm ba phần, cùng chạy trên CSDL `hanoi_osm` (OpenStreetMap Hà
 
 | Thư mục | Nội dung |
 | --- | --- |
-| [`chatbox/`](chatbox/README.md) | Ứng dụng web: hỏi bằng tiếng Việt, LLM dịch sang SQL không gian, trả lời và vẽ lên bản đồ, tìm đường A–B |
+| [`chatbox/`](chatbox/README.md) | Ứng dụng web: hỏi bằng tiếng Việt, LLM dịch sang SQL không gian, trả lời và vẽ lên bản đồ, tìm đường A–B; gọi SpatialRepair-HN API để lấy gợi ý và sửa SQL |
 | [`benchmark_prep/`](benchmark_prep/README.md) | Benchmark Text-to-Spatial-SQL tiếng Việt v0.1: 400 câu, 4 mức, SQL chuẩn, bộ sinh SQL bằng LLM và bộ chấm EX |
-| [`spatialrepair_hn/`](spatialrepair_hn/README.md) | Đồ thị tri thức (KG) dùng chung cho hai phương pháp: gợi ý cho LLM trước khi sinh SQL (Grounded generation) và SpatialRepair-HN sửa SQL sau khi sinh (16 mã lỗi, không gọi LLM) |
+| [`spatialrepair_hn/`](spatialrepair_hn/README.md) | Đồ thị tri thức (KG) dùng chung cho hai phương pháp: gợi ý cho LLM trước khi sinh SQL (Grounded generation) và SpatialRepair-HN sửa SQL sau khi sinh (16 mã lỗi, không gọi LLM); chạy được thành dịch vụ REST riêng (`api.py`, cổng 8001) |
 
 ## Quy trình
 

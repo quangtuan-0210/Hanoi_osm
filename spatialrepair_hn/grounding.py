@@ -95,8 +95,8 @@ class Grounder:
             desc = "; ".join(f"{tb}.name = '{n}'" + (f" (type '{t}')" if t else "") for tb, n, t in hits)
             H.append(f"\"{said}\" -> {desc}")
         # 3. hàm / luật
-        for f in self.func:
-            if all(re.search(p, text) for p in f["all"]) and not any(re.search(p, text) for p in f.get("none", [])):
+        for f in self.func:   # không phân biệt hoa/thường: câu thường bắt đầu bằng chữ hoa ("Những … nào", "Trong phường …", "Đi từ …")
+            if all(re.search(p, text, re.I) for p in f["all"]) and not any(re.search(p, text, re.I) for p in f.get("none") or []):
                 H.append(f["hint"])
         return H
 

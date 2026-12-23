@@ -55,7 +55,7 @@ chatbox/
    .\venv\Scripts\activate
    pip install -r requirements.txt
    ```
-3. Tạo file `.env` ở **thư mục gốc** dự án (không đưa lên git):
+3. Tạo file `.env` ở **thư mục gốc** dự án (không đưa lên git), chép từ `.env.example`:
    ```env
    DB_HOST=localhost
    DB_PORT=5432
@@ -69,7 +69,8 @@ chatbox/
    USE_KG_HINTS=0                     # 1 = ô "Gửi kèm gợi ý KG" được tích sẵn
    USE_SPATIALREPAIR=1                # 0 để tắt nút kiểm tra bằng SpatialRepair
    ```
-4. Chạy SpatialRepair-HN API trước (cửa sổ thứ nhất), rồi chatbox (cửa sổ thứ hai):
+4. Chạy cả hai bằng `python run.py` ở thư mục gốc, hoặc chạy SpatialRepair-HN API trước (cửa sổ thứ nhất), rồi
+   chatbox (cửa sổ thứ hai):
    ```bash
    python -m uvicorn spatialrepair_hn.api:app --port 8001     # ở thư mục gốc
    cd chatbox && python app.py

@@ -59,8 +59,36 @@ Mọi hình học dùng SRID 4326.
    pg_restore -U postgres -d hanoi_osm hanoi_osm.backup
    ```
 3. **File cấu hình** (không đưa lên git, đã có trong `.gitignore`):
-   - `.env` ở thư mục gốc cho `chatbox` (thông tin CSDL và LLM, xem `chatbox/README.md`).
-   - `benchmark_prep/.env.ncpt` (hoặc tên khác, truyền qua `--env`) cho `gen_pred.py`.
+   - `.env` ở thư mục gốc cho chatbox và SpatialRepair-HN API: chép từ mẫu rồi điền thông tin CSDL và LLM.
+     ```bash
+     cp .env.example .env              # Windows: copy .env.example .env
+     ```
+   - `benchmark_prep/.env.ncpt` (hoặc tên khác, truyền qua `--env`) cho `gen_pred.py`; cần `LLM_BASE_URL`,
+     `LLM_API_KEY`, `LLM_MODEL` như trong mẫu.
+
+## Chạy
+
+Một lệnh, ở thư mục gốc (đã kích hoạt venv), bật cả hai dịch vụ; Ctrl + C để tắt:
+
+```bash
+python run.py
+```
+
+| Dịch vụ | Địa chỉ |
+|---|---|
+| Chatbox | http://localhost:8000 |
+| SpatialRepair-HN API | http://localhost:8001 (tài liệu: http://localhost:8001/docs) |
+
+Hoặc chạy riêng từng phần, mỗi lệnh một cửa sổ terminal:
+
+```bash
+python -m uvicorn spatialrepair_hn.api:app --port 8001     # 1. API, ở thư mục gốc
+cd chatbox && python app.py                                # 2. chatbox
+```
+
+Chatbox vẫn chạy khi không có API (chỉ nút "Kiểm tra bằng SpatialRepair" báo không gọi được). Chạy benchmark và thực
+nghiệm SpatialRepair: xem [`benchmark_prep/README.md`](benchmark_prep/README.md) và
+[`spatialrepair_hn/README.md`](spatialrepair_hn/README.md).
 
 ## Cấu trúc
 
@@ -71,6 +99,8 @@ Mọi hình học dùng SRID 4326.
 │   └── output/bench_v01.jsonl
 ├── spatialrepair_hn/   # KG, Grounded generation, SpatialRepair-HN, kho SQL lỗi
 │   └── kg_hanoi.json
+├── run.py              # python run.py: bật SpatialRepair-HN API (8001) và chatbox (8000)
+├── .env.example        # mẫu file .env
 ├── requirements.txt
 └── README.md
 ```
